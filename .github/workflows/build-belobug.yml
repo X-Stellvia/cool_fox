@@ -1,0 +1,71 @@
+name: build-belobug-amd
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Belobug/VIctory-Belobug-AMD ref to build'
+        default: 'a-publier'
+        type: string
+      profile:
+        description: 'cargo profile'
+        default: 'diag'
+        type: choice
+        options:
+          - diag
+          - release
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Fetch source
+        shell: pwsh
+        run: |
+          $ref = '${{ inputs.ref }}'
+          git clone --depth 1 --branch $ref https://github.com/Belobug/VIctory-Belobug-AMD.git src
+          git -C src log -1 --format='%H %ad %s'
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        working-directory: src
+        run: |
+          rustup toolchain install
+          rustc -vV
+          cargo -V
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+
+      - name: Build
+        shell: pwsh
+        working-directory: src
+        run: |
+          $prof = '${{ inputs.profile }}'
+          if ($prof -eq 'diag') {
+            cargo build --locked --profile diag -p victory --features diagnostics
+          } else {
+            cargo build --locked --release -p victory
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage
+        shell: pwsh
+        working-directory: src
+        run: |
+          $prof = '${{ inputs.profile }}'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/$prof/victory.exe" dist/
+          Get-ChildItem "target/$prof" -Filter *.pdb -ErrorAction SilentlyContinue | Copy-Item -Destination dist/
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victory-${{ inputs.profile }}-windows-x64
+          path: src/dist/*
+          if-no-files-found: error
