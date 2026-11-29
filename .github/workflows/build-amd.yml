@@ -1,0 +1,71 @@
+name: build-victory-amd
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'BackseatDrivers-Unbound/VIctory-AMD ref to build'
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: release
+            flags: '--release'
+          - profile: diag
+            flags: '--profile diag --features diagnostics'
+    steps:
+      - name: Fetch source
+        shell: pwsh
+        run: |
+          $ref = '${{ inputs.ref }}'
+          git clone --depth 1 --branch $ref https://github.com/BackseatDrivers-Unbound/VIctory-AMD.git src
+          git -C src log -1 --format='%H %ad %s'
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        working-directory: src
+        run: |
+          rustup toolchain install
+          rustc -vV
+          cargo -V
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          key: ${{ matrix.profile }}
+
+      - name: Build
+        shell: pwsh
+        working-directory: src
+        run: |
+          $flags = '${{ matrix.flags }}'
+          Write-Output "cargo build $flags -p victory"
+          Invoke-Expression "cargo build $flags -p victory"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage
+        shell: pwsh
+        working-directory: src
+        run: |
+          $prof = '${{ matrix.profile }}'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/$prof/victory.exe" dist/
+          Get-ChildItem "target/$prof" -Filter *.pdb -ErrorAction SilentlyContinue | Copy-Item -Destination dist/
+          Get-ChildItem dist | Format-Table Name, Length
+          Get-FileHash "dist/victory.exe" -Algorithm SHA256 | Format-List
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: victory-amd-${{ matrix.profile }}
+          path: src/dist/*
+          if-no-files-found: error
