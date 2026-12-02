@@ -1,0 +1,73 @@
+name: build-revictory
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'ReTerryDavis/ReVIctory ref to build'
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: release
+            flags: '--release'
+          - profile: diag
+            flags: '--profile diag --features diagnostics'
+    steps:
+      - name: Fetch source
+        shell: pwsh
+        run: |
+          $ref = '${{ inputs.ref }}'
+          git clone --branch $ref https://github.com/ReTerryDavis/ReVIctory.git src
+          git -C src log -1 --format='%H %ad %s'
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        working-directory: src
+        run: |
+          rustup toolchain install
+          rustc -vV
+          cargo -V
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          key: ${{ matrix.profile }}
+
+      - name: Build
+        shell: pwsh
+        working-directory: src
+        run: |
+          $flags = '${{ matrix.flags }}'
+          Write-Output "cargo build --locked $flags -p victory"
+          Invoke-Expression "cargo build --locked $flags -p victory"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage
+        shell: pwsh
+        working-directory: src
+        run: |
+          $prof = '${{ matrix.profile }}'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/$prof/victory.exe" dist/
+          Get-ChildItem "target/$prof" -Filter *.pdb -ErrorAction SilentlyContinue | Copy-Item -Destination dist/
+          if (Test-Path 'bin\fidelityfx-2.4.0') { Copy-Item 'bin\fidelityfx-2.4.0' dist/fidelityfx-2.4.0 -Recurse }
+          Copy-Item 'victory.example.toml' dist/
+          Get-ChildItem dist -Recurse -File | ForEach-Object { $_.FullName.Replace((Get-Location).Path, '') + '  ' + $_.Length }
+          Get-FileHash "dist/victory.exe" -Algorithm SHA256 | Format-List
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: revictory-${{ matrix.profile }}
+          path: src/dist/*
+          if-no-files-found: error
